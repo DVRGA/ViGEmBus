@@ -698,6 +698,29 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetXUSB::UsbGetStringDescriptorType(PU
 	return STATUS_NOT_IMPLEMENTED;
 }
 
+//
+// SECURITY (VIGEM-04): boot sequence stages are copied into a caller sized URB buffer.
+// Clamp the copy to the length the caller granted instead of blindly writing the stage size.
+//
+static NTSTATUS XusbCopyInitStage(
+	_URB_BULK_OR_INTERRUPT_TRANSFER* pTransfer,
+	PUCHAR Blob,
+	ULONG Offset,
+	ULONG StageSize)
+{
+	const ULONG maxLength = pTransfer->TransferBufferLength;
+	const ULONG copyLength = maxLength < StageSize ? maxLength : StageSize;
+
+	if (pTransfer->TransferBuffer != nullptr && copyLength > 0)
+	{
+		RtlCopyMemory(pTransfer->TransferBuffer, &Blob[Offset], copyLength);
+	}
+
+	pTransfer->TransferBufferLength = pTransfer->TransferBuffer != nullptr ? copyLength : 0;
+
+	return STATUS_SUCCESS;
+}
+
 NTSTATUS ViGEm::Bus::Targets::EmulationTargetXUSB::UsbBulkOrInterruptTransfer(_URB_BULK_OR_INTERRUPT_TRANSFER* pTransfer, WDFREQUEST Request)
 {
 	NTSTATUS     status = STATUS_SUCCESS;
@@ -720,59 +743,23 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetXUSB::UsbBulkOrInterruptTransfer(_U
 			switch (this->_InterruptInitStage)
 			{
 			case 0:
-				pTransfer->TransferBufferLength = XUSB_INIT_STAGE_SIZE;
 				this->_InterruptInitStage++;
-				RtlCopyMemory(
-					pTransfer->TransferBuffer,
-					&blobBuffer[XUSB_BLOB_00_OFFSET],
-					XUSB_INIT_STAGE_SIZE
-				);
-				return STATUS_SUCCESS;
+				return XusbCopyInitStage(pTransfer, blobBuffer, XUSB_BLOB_00_OFFSET, XUSB_INIT_STAGE_SIZE);
 			case 1:
-				pTransfer->TransferBufferLength = XUSB_INIT_STAGE_SIZE;
 				this->_InterruptInitStage++;
-				RtlCopyMemory(
-					pTransfer->TransferBuffer,
-					&blobBuffer[XUSB_BLOB_01_OFFSET],
-					XUSB_INIT_STAGE_SIZE
-				);
-				return STATUS_SUCCESS;
+				return XusbCopyInitStage(pTransfer, blobBuffer, XUSB_BLOB_01_OFFSET, XUSB_INIT_STAGE_SIZE);
 			case 2:
-				pTransfer->TransferBufferLength = XUSB_INIT_STAGE_SIZE;
 				this->_InterruptInitStage++;
-				RtlCopyMemory(
-					pTransfer->TransferBuffer,
-					&blobBuffer[XUSB_BLOB_02_OFFSET],
-					XUSB_INIT_STAGE_SIZE
-				);
-				return STATUS_SUCCESS;
+				return XusbCopyInitStage(pTransfer, blobBuffer, XUSB_BLOB_02_OFFSET, XUSB_INIT_STAGE_SIZE);
 			case 3:
-				pTransfer->TransferBufferLength = XUSB_INIT_STAGE_SIZE;
 				this->_InterruptInitStage++;
-				RtlCopyMemory(
-					pTransfer->TransferBuffer,
-					&blobBuffer[XUSB_BLOB_03_OFFSET],
-					XUSB_INIT_STAGE_SIZE
-				);
-				return STATUS_SUCCESS;
+				return XusbCopyInitStage(pTransfer, blobBuffer, XUSB_BLOB_03_OFFSET, XUSB_INIT_STAGE_SIZE);
 			case 4:
-				pTransfer->TransferBufferLength = sizeof(XUSB_INTERRUPT_IN_PACKET);
 				this->_InterruptInitStage++;
-				RtlCopyMemory(
-					pTransfer->TransferBuffer,
-					&blobBuffer[XUSB_BLOB_04_OFFSET],
-					sizeof(XUSB_INTERRUPT_IN_PACKET)
-				);
-				return STATUS_SUCCESS;
+				return XusbCopyInitStage(pTransfer, blobBuffer, XUSB_BLOB_04_OFFSET, sizeof(XUSB_INTERRUPT_IN_PACKET));
 			case 5:
-				pTransfer->TransferBufferLength = XUSB_INIT_STAGE_SIZE;
 				this->_InterruptInitStage++;
-				RtlCopyMemory(
-					pTransfer->TransferBuffer,
-					&blobBuffer[XUSB_BLOB_05_OFFSET],
-					XUSB_INIT_STAGE_SIZE
-				);
-				return STATUS_SUCCESS;
+				return XusbCopyInitStage(pTransfer, blobBuffer, XUSB_BLOB_05_OFFSET, XUSB_INIT_STAGE_SIZE);
 			default:
 				/* This request is sent periodically and relies on data the "feeder"
 				* has to supply, so we queue this request and return with STATUS_PENDING.
@@ -785,7 +772,8 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetXUSB::UsbBulkOrInterruptTransfer(_U
 
 		if (xusb_is_control_pipe(pTransfer))
 		{
-			if (!this->_ReportedCapabilities && pTransfer->TransferBufferLength >= XUSB_INIT_STAGE_SIZE)
+			if (!this->_ReportedCapabilities && pTransfer->TransferBuffer != nullptr &&
+				pTransfer->TransferBufferLength >= XUSB_INIT_STAGE_SIZE)
 			{
 				RtlCopyMemory(
 					pTransfer->TransferBuffer,
@@ -938,19 +926,30 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetXUSB::UsbControlTransfer(PURB Urb)
 	switch (Urb->UrbControlTransfer.SetupPacket[6])
 	{
 	case 0x04:
-
+	{
 		blobBuffer = static_cast<PUCHAR>(WdfMemoryGetBuffer(this->_InterruptBlobStorage, nullptr));
 		//
 		// Xenon magic
-		// 
-		RtlCopyMemory(
-			Urb->UrbControlTransfer.TransferBuffer,
-			&blobBuffer[XUSB_BLOB_07_OFFSET],
-			0x04
-		);
+		//
+		// SECURITY (VIGEM-05): never write 4 bytes into a smaller transfer buffer.
+		const ULONG maxLength = Urb->UrbControlTransfer.TransferBufferLength;
+		const ULONG copyLength = maxLength < 0x04 ? maxLength : 0x04;
+
+		if (Urb->UrbControlTransfer.TransferBuffer != nullptr && copyLength > 0)
+		{
+			RtlCopyMemory(
+				Urb->UrbControlTransfer.TransferBuffer,
+				&blobBuffer[XUSB_BLOB_07_OFFSET],
+				copyLength
+			);
+		}
+
+		Urb->UrbControlTransfer.TransferBufferLength =
+			Urb->UrbControlTransfer.TransferBuffer != nullptr ? copyLength : 0;
 		status = STATUS_SUCCESS;
 
 		break;
+	}
 	case 0x14:
 		//
 		// This is some weird USB 1.0 condition and _must fail_
@@ -1013,12 +1012,19 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetXUSB::SubmitReportImpl(PVOID NewRep
 	// Get transfer buffer
 	auto Buffer = static_cast<PUCHAR>(urb->UrbBulkOrInterruptTransfer.TransferBuffer);
 
-	urb->UrbBulkOrInterruptTransfer.TransferBufferLength = sizeof(XUSB_INTERRUPT_IN_PACKET);
+	// SECURITY (VIGEM-06): clamp to the length the caller granted before writing 20 bytes.
+	const ULONG maxBufferLength = urb->UrbBulkOrInterruptTransfer.TransferBufferLength;
+	const ULONG copyLength = maxBufferLength < sizeof(XUSB_INTERRUPT_IN_PACKET)
+		? maxBufferLength
+		: static_cast<ULONG>(sizeof(XUSB_INTERRUPT_IN_PACKET));
+
+	urb->UrbBulkOrInterruptTransfer.TransferBufferLength = copyLength;
 
 	// Copy submitted report to cache
 	RtlCopyBytes(&this->_Packet.Report, &(static_cast<PXUSB_SUBMIT_REPORT>(NewReport))->Report, sizeof(XUSB_REPORT));
 	// Copy cached report to URB transfer buffer
-	RtlCopyBytes(Buffer, &this->_Packet, sizeof(XUSB_INTERRUPT_IN_PACKET));
+	if (Buffer != nullptr && copyLength > 0)
+		RtlCopyBytes(Buffer, &this->_Packet, copyLength);
 
 	// Complete pending request
 	WdfRequestComplete(usbRequest, status);

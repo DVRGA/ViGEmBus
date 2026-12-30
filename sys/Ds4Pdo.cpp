@@ -923,8 +923,19 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetDS4::UsbGetStringDescriptorType(PUR
 			0x04, 0x03, 0x09, 0x04
 		};
 
-		Urb->UrbControlDescriptorRequest.TransferBufferLength = ARRAYSIZE(LangId);
-		RtlCopyBytes(Urb->UrbControlDescriptorRequest.TransferBuffer, LangId, ARRAYSIZE(LangId));
+		{
+			// SECURITY (VIGEM-02): do not write 4 bytes into a buffer the caller sized smaller.
+			const ULONG maxLength = Urb->UrbControlDescriptorRequest.TransferBufferLength;
+			const ULONG copyLength = maxLength < ARRAYSIZE(LangId) ? maxLength : static_cast<ULONG>(ARRAYSIZE(LangId));
+
+			if (Urb->UrbControlDescriptorRequest.TransferBuffer != nullptr && copyLength > 0)
+			{
+				RtlCopyBytes(Urb->UrbControlDescriptorRequest.TransferBuffer, LangId, copyLength);
+			}
+
+			Urb->UrbControlDescriptorRequest.TransferBufferLength =
+				Urb->UrbControlDescriptorRequest.TransferBuffer != nullptr ? copyLength : 0;
+		}
 
 		break;
 	}
@@ -937,8 +948,17 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetDS4::UsbGetStringDescriptorType(PUR
 
 		if (Urb->UrbControlDescriptorRequest.TransferBufferLength < DS4_MANUFACTURER_NAME_LENGTH)
 		{
-			auto pDesc = static_cast<PUSB_STRING_DESCRIPTOR>(Urb->UrbControlDescriptorRequest.TransferBuffer);
-			pDesc->bLength = DS4_MANUFACTURER_NAME_LENGTH;
+			// SECURITY (VIGEM-02): only touch the descriptor when the buffer can hold one.
+			if (Urb->UrbControlDescriptorRequest.TransferBuffer != nullptr &&
+				Urb->UrbControlDescriptorRequest.TransferBufferLength >= sizeof(USB_STRING_DESCRIPTOR))
+			{
+				auto pDesc = static_cast<PUSB_STRING_DESCRIPTOR>(Urb->UrbControlDescriptorRequest.TransferBuffer);
+				pDesc->bLength = DS4_MANUFACTURER_NAME_LENGTH;
+			}
+			else
+			{
+				Urb->UrbControlDescriptorRequest.TransferBufferLength = 0;
+			}
 			break;
 		}
 
@@ -968,8 +988,17 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetDS4::UsbGetStringDescriptorType(PUR
 
 		if (Urb->UrbControlDescriptorRequest.TransferBufferLength < DS4_PRODUCT_NAME_LENGTH)
 		{
-			auto pDesc = static_cast<PUSB_STRING_DESCRIPTOR>(Urb->UrbControlDescriptorRequest.TransferBuffer);
-			pDesc->bLength = DS4_PRODUCT_NAME_LENGTH;
+			// SECURITY (VIGEM-02): only touch the descriptor when the buffer can hold one.
+			if (Urb->UrbControlDescriptorRequest.TransferBuffer != nullptr &&
+				Urb->UrbControlDescriptorRequest.TransferBufferLength >= sizeof(USB_STRING_DESCRIPTOR))
+			{
+				auto pDesc = static_cast<PUSB_STRING_DESCRIPTOR>(Urb->UrbControlDescriptorRequest.TransferBuffer);
+				pDesc->bLength = DS4_PRODUCT_NAME_LENGTH;
+			}
+			else
+			{
+				Urb->UrbControlDescriptorRequest.TransferBufferLength = 0;
+			}
 			break;
 		}
 
@@ -1017,20 +1046,41 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetDS4::UsbBulkOrInterruptTransfer(_UR
 	}
 
 	// Store relevant bytes of buffer in PDO context
-	RtlCopyBytes(&this->_OutputReport,
-		static_cast<PUCHAR>(pTransfer->TransferBuffer) + DS4_OUTPUT_BUFFER_OFFSET,
-		DS4_OUTPUT_BUFFER_LENGTH);
+	//
+	// SECURITY (VIGEM-01): the transfer buffer length is caller controlled and may be
+	// shorter than the fixed offsets used below. Zero the destination and only copy
+	// what is actually present in the transfer buffer.
+	//
+	RtlZeroMemory(&this->_OutputReport, sizeof(this->_OutputReport));
+
+	if (pTransfer->TransferBuffer != nullptr &&
+		pTransfer->TransferBufferLength >= DS4_OUTPUT_BUFFER_OFFSET + DS4_OUTPUT_BUFFER_LENGTH)
+	{
+		RtlCopyBytes(&this->_OutputReport,
+			static_cast<PUCHAR>(pTransfer->TransferBuffer) + DS4_OUTPUT_BUFFER_OFFSET,
+			DS4_OUTPUT_BUFFER_LENGTH);
+	}
 
 
 	this->_AwaitOutputCache.Size = sizeof(DS4_AWAIT_OUTPUT);
 	this->_AwaitOutputCache.SerialNo = this->_SerialNo;
-	RtlCopyMemory(
-		this->_AwaitOutputCache.Report.Buffer,
-		pTransfer->TransferBuffer,
-		pTransfer->TransferBufferLength <= sizeof(DS4_OUTPUT_BUFFER)
-		? pTransfer->TransferBufferLength
-		: sizeof(DS4_OUTPUT_BUFFER)
-	);
+	RtlZeroMemory(&this->_AwaitOutputCache.Report, sizeof(this->_AwaitOutputCache.Report));
+
+	if (pTransfer->TransferBuffer != nullptr)
+	{
+		const ULONG awaitCopyLength = pTransfer->TransferBufferLength <= sizeof(DS4_OUTPUT_BUFFER)
+			? pTransfer->TransferBufferLength
+			: static_cast<ULONG>(sizeof(DS4_OUTPUT_BUFFER));
+
+		if (awaitCopyLength > 0)
+		{
+			RtlCopyMemory(
+				this->_AwaitOutputCache.Report.Buffer,
+				pTransfer->TransferBuffer,
+				awaitCopyLength
+			);
+		}
+	}
 
 	DumpAsHex("!! XUSB_REQUEST_NOTIFICATION",
 		&this->_AwaitOutputCache,
@@ -1166,8 +1216,14 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetDS4::SubmitReportImpl(PVOID NewRepo
 	// Get transfer buffer
 	const auto buffer = static_cast<PUCHAR>(urb->UrbBulkOrInterruptTransfer.TransferBuffer);
 
-	// Set correct buffer size
-	urb->UrbBulkOrInterruptTransfer.TransferBufferLength = DS4_REPORT_SIZE;
+	// SECURITY (VIGEM-03): the caller decides the buffer size; never write more than it granted.
+	const ULONG maxBufferLength = urb->UrbBulkOrInterruptTransfer.TransferBufferLength;
+	const ULONG copyLength = maxBufferLength < DS4_REPORT_SIZE
+		? maxBufferLength
+		: static_cast<ULONG>(DS4_REPORT_SIZE);
+
+	// Set the number of bytes we will actually write
+	urb->UrbBulkOrInterruptTransfer.TransferBufferLength = copyLength;
 
 	// Cast to expected struct
 	const auto pSubmit = static_cast<PDS4_SUBMIT_REPORT>(NewReport);
@@ -1205,8 +1261,8 @@ NTSTATUS ViGEm::Bus::Targets::EmulationTargetDS4::SubmitReportImpl(PVOID NewRepo
 		);
 	}
 
-	if (buffer)
-		RtlCopyBytes(buffer, this->_Report, DS4_REPORT_SIZE);
+	if (buffer != nullptr && copyLength > 0)
+		RtlCopyBytes(buffer, this->_Report, copyLength);
 
 	// Complete pending request
 	WdfRequestComplete(usbRequest, status);
@@ -1344,12 +1400,18 @@ VOID ViGEm::Bus::Targets::EmulationTargetDS4::PendingUsbRequestsTimerFunc(
 		// Get transfer buffer
 		const auto buffer = static_cast<PUCHAR>(urb->UrbBulkOrInterruptTransfer.TransferBuffer);
 
-		// Set buffer length to report size
-		urb->UrbBulkOrInterruptTransfer.TransferBufferLength = DS4_REPORT_SIZE;
+		// SECURITY (VIGEM-03): clamp to the length the caller granted
+		const ULONG maxBufferLength = urb->UrbBulkOrInterruptTransfer.TransferBufferLength;
+		const ULONG copyLength = maxBufferLength < DS4_REPORT_SIZE
+			? maxBufferLength
+			: static_cast<ULONG>(DS4_REPORT_SIZE);
+
+		// Set buffer length to bytes we will actually write
+		urb->UrbBulkOrInterruptTransfer.TransferBufferLength = copyLength;
 
 		// Copy cached report to transfer buffer 
-		if (buffer)
-			RtlCopyBytes(buffer, ctx->_Report, DS4_REPORT_SIZE);
+		if (buffer != nullptr && copyLength > 0)
+			RtlCopyBytes(buffer, ctx->_Report, copyLength);
 
 		// Complete pending request
 		WdfRequestComplete(usbRequest, status);

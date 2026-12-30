@@ -184,8 +184,13 @@ EXTERN_C NTSTATUS Bus_PlugInDevice(
 		}
 	}
 
-	if (!NT_SUCCESS(description.Target->PdoPrepare(Device)))
+	// BUG (VIGEM-07): status still held the last success, so a failed PdoPrepare was reported
+	// as success and the newly allocated target leaked. Capture the status and free the target.
+	status = description.Target->PdoPrepare(Device);
+	if (!NT_SUCCESS(status))
 	{
+		delete description.Target;
+		description.Target = nullptr;
 		goto pluginEnd;
 	}
 
@@ -221,6 +226,10 @@ EXTERN_C NTSTATUS Bus_PlugInDevice(
 			TRACE_BUSENUM,
 			"The described PDO already exists (%!STATUS!)",
 			status);
+
+		// BUG (VIGEM-08): the existing child keeps its own target; free the duplicate.
+		delete description.Target;
+		description.Target = nullptr;
 
 		goto pluginEnd;
 	}
