@@ -1,121 +1,100 @@
-# ViGEm Bus Driver
+# ViGEmBus — DVRGA fork
 
-Windows kernel-mode driver emulating well-known USB game controllers.
+Windows kernel-mode **virtual gamepad bus driver**: emulates Xbox 360 and DualShock 4 controllers at
+kernel level so games accept them without any modification (no proxy DLLs, no API hooking).
 
-> **DVRGA fork (2026-12-30):** upstream is retired. This fork carries a security review and
-> buffer-length hardening in `sys/` — see [`SECURITY.md`](SECURITY.md) and
-> [`CHANGELOG.md`](CHANGELOG.md). No ABI/IOCTL changes; drop-in compatible with existing clients.
+Active fork of [`nefarius/ViGEmBus`](https://github.com/nefarius/ViGEmBus) — upstream is **archived**
+(read-only, last commit `d986e1d`, 2023-09-08). This fork continues the driver: security hardening,
+modern WDK build, and maintenance. Licensed **BSD-3-Clause**, see [`LICENSE`](./LICENSE).
 
-[![Build status](https://ci.appveyor.com/api/projects/status/rv74ufluwib52dq2?svg=true)](https://ci.appveyor.com/project/nefarius/vigembus) [![GitHub All Releases](https://img.shields.io/github/downloads/ViGEm/ViGEmBus/total)](https://somsubhra.github.io/github-release-stats/?username=nefarius&repository=ViGEmBus) [![Discord](https://img.shields.io/discord/346756263763378176.svg)](https://discord.nefarius.at) [![Website](https://img.shields.io/website-up-down-green-red/https/vigem.org.svg?label=docs.nefarius.at)](https://docs.nefarius.at/) [![GitHub followers](https://img.shields.io/github/followers/nefarius.svg?style=social&label=Follow)](https://github.com/nefarius) [![Mastodon Follow](https://img.shields.io/mastodon/follow/109321120351128938?domain=https%3A%2F%2Ffosstodon.org%2F&style=social)](https://fosstodon.org/@Nefarius)
+| | |
+|---|---|
+| **Upstream** | `nefarius/ViGEmBus` — archived, no issues/PRs accepted |
+| **Fork** | `DVRGA/ViGEmBus` (`master`) |
+| **Security** | 8 buffer bugs fixed — [`SECURITY.md`](./SECURITY.md) |
+| **Changes** | [`CHANGELOG.md`](./CHANGELOG.md) |
+| **Build** | [`BUILD.md`](./BUILD.md) |
 
----
+## Why this fork
 
-## 🧟 THIS PROJECT HAS BEEN RETIRED 🧟
+- **Buffer-length hardening of every user-reachable path.** Audit of the IOCTL/URB handlers found
+  OOB reads and writes (up to 63 bytes) on caller-sized buffers in `Ds4Pdo` / `XusbPdo` — any local
+  user with access to the device could trigger them. Fixed in `741c149`: VIGEM-01..08, no IOCTL or
+  ABI change, existing clients are drop-in compatible.
+- **Builds on the current toolchain.** VS2022 + WDK 10.0.26100 (upstream needed VS2019 + WDK 2004).
+  Verified Release x64 build: `bin\x64\ViGEmBus.sys` (238,080 bytes), zero warnings.
+- **Documented.** `SECURITY.md` (findings + residual notes), `BUILD.md` (flags + traps),
+  `CHANGELOG.md`, this README.
 
-Users of this software are encouraged to [read the end-of-life statement](https://docs.nefarius.at/projects/ViGEm/End-of-Life/). So long, cheers 🖖
+## Emulated devices
 
----
+- Microsoft **Xbox 360** Controller (XInput / XUSB), including the Xbox One S init sequence
+- Sony **DualShock 4** Controller (HID/DS4 reports, touchpad, lightbar, rumble)
 
-## About
+## Supported systems
 
-The `ViGEmBus` driver and `ViGEmClient` libraries represent the core of the Virtual Gamepad Emulation Framework (or `ViGEm` , for short). `ViGEm` aims for a 100% accurate [emulation](<https://en.wikipedia.org/wiki/Emulator>) of well-known gaming peripherals as pure software-based devices at kernel level. As it mimics "the real thing" games and other processes require no additional modification whatsoever to detect `ViGEm`-based devices (no Proxy-DLLs or API-Hooking) and simply work out of the box. While the (now obsolete) [Scarlett.Crush Productions Virtual Bus Driver](<https://github.com/nefarius/ScpVBus>) is the spiritual father of this project, `ViGEm` has been designed and written from the ground up utilizing Microsoft's [Kernel-Mode Driver Framework](https://en.wikipedia.org/wiki/Kernel-Mode_Driver_Framework).
-
-### Emulated devices
-
-Emulation of the following USB Gamepads is supported:
-
-- [Microsoft Xbox 360 Controller](https://en.wikipedia.org/wiki/Xbox_360_controller)
-- [Sony DualShock 4 Controller](https://en.wikipedia.org/wiki/DualShock#DualShock_4)
+- **Windows 10 / 11** (x64 build provided; upstream also shipped x86 and ARM64 targets)
+- Windows Server may work but is not supported
+- The driver is **unsigned** in this fork's build output — enable test signing or sign it with your
+  own cert before loading (see `BUILD.md`)
 
 ## Use cases
 
-A few examples of the most common use cases for `ViGEm` are:
+- Map an unsupported input device to a game without modifying the game
+- Use any controller with PS4 Remote Play / games that only accept Xbox controllers
+- Route input between machines (layer 2 / network input bridges)
+- Test or benchmark games with recorded/replayed controller input
+- Work around XInput player-slot assignment order
 
-- You have an unsupported input device you'd like to use within games without modifying said game.
-- You want the freedom to use a different controller of your choice in [PS4 Remote Play](<https://remoteplay.dl.playstation.net/remoteplay/>).
-- You encountered a game not compatible with [x360ce](<https://www.x360ce.com/>) (prior to version 4.x).
-- You want to extend the reach of your input device (like send traffic to a different machine over a network).
-- You want to test/benchmark your game and need a replay mechanism for your user inputs.
-- You want to work around player slot assignment order issues in `XInput`.
+## Repository layout
 
-## Supported Systems
+```
+sys\            KMDF bus driver (Driver, Queue, busenum, XusbPdo, Ds4Pdo, EmulationTargetPDO)
+sdk\            ViGEmClient user-mode SDK (submodule ViGEm/ViGEmClient)
+app\            installer / helper app (setup) sources
+drivers\        devcon (device install tool) + license
+patches\        dmf.diff — DMF patch applied at build time
+SECURITY.md     audit findings + severity + fixes
+BUILD.md        exact build commands and flags (WDK 26100)
+CHANGELOG.md    fork history
+```
 
-🛑 **Windows Server** might work but is **not supported** 🛑
+## Build (short form)
 
-Bug reports/support requests regarding running on a Server OS will be discarded.
+1. VS2022 with **Desktop development with C++** + WDK component
+   (`Component.Microsoft.Windows.DriverKit`, `.BuildTools`)
+2. WDK **10.0.26100** (`winget install Microsoft.WindowsWDK.10.0.26100`, elevated; `/q` only)
+3. Clone [`microsoft/DMF`](https://github.com/microsoft/DMF) (or `nefarius/DMF`) as a sibling of
+   this repo and build `Dmf.sln` Release x64 first
+4. Build `ViGEmBus.sln`:
 
-### Version 1.16 and below
+```bat
+msbuild ViGEmBus.sln -p:Configuration=Release -p:Platform=x64 ^
+  -p:WindowsTargetPlatformVersion=10.0.26100.0 ^
+  -p:DmfRootPath=C:\path\to\DMF ^
+  -p:SpectreMitigation=false -p:SkipPackageVerification=true -m
+```
 
-The driver is built for Windows 7/8.1/10 (x86 and amd64).
+Why each flag is needed, and the `POOL_ZERO_DOWN_LEVEL_SUPPORT` project fix, are in
+[`BUILD.md`](./BUILD.md).
 
-### Version 1.17 and above
+Artifacts: `bin\x64\ViGEmBus.sys`, `bin\x64\ViGEmBus.inf`, `bin\x64\ViGEmBus.pdb`,
+`sdk\lib\release\x64\ViGEmClient.lib`.
 
-The driver is built for Windows 10/11 only (x86, amd64 and ARM64).
+## Install / test
 
-## License
+```bat
+bcdedit /set testsigning on            rem for unsigned test builds, then reboot
+pnputil /add-driver bin\x64\ViGEmBus.inf /install
+```
 
-The ViGEm Bus Driver is licensed under the **BSD-3-Clause**, see [LICENSE](./LICENSE.md) for more information.
+or `devcon install bin\x64\ViGEmBus.inf Root\ViGEmBus`. Then plug a virtual controller from a
+ViGEm client (DS4Windows, x360ce, XOutput, …) and confirm the device enumerates in Device Manager.
 
-## How to build
+## Credits
 
-### Prerequisites
+Original design and code: **Nefarius Software Solutions e.U.** and the ViGEm community.
+Spiritual predecessor: ScpVBus. Uses Microsoft's Driver Module Framework (DMF).
+Fork maintenance and security review: DVRGA (`DVRGA/ViGEmBus`).
 
-- [Step 1: Install Visual Studio 2019](https://docs.microsoft.com/en-us/windows-hardware/drivers/other-wdk-downloads#step-1-install-visual-studio)
-- [Step 2: Install WDK for Windows 10, version 2004](https://docs.microsoft.com/en-us/windows-hardware/drivers/other-wdk-downloads#step-2-install-the-wdk)
-- [Step 3: Clone the Driver Module Framework (DMF)](https://github.com/microsoft/DMF) into the same parent directory.
-  - Build the `DmfK` project with Release and Debug configurations for all architectures (x64 and Win32).
-
-You can build directly within Visual Studio.
-
-Do bear in mind that you'll need to **sign** the driver to use it without [test mode](https://docs.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option#enable-or-disable-use-of-test-signed-code).
-
-## Contribute
-
-### Bugs & Features
-
-Found a bug and want it fixed? Open a detailed issue on the [GitHub issue tracker](../../issues)!
-
-Have an idea for a new feature? Let's have a chat about your request on [Discord](https://discord.nefarius.at).
-
-### Questions & Support
-
-Please respect that the GitHub issue tracker isn't a helpdesk. We offer a [range of support resources](https://docs.nefarius.at/Community-Support/) you're welcome to check out!
-
-## Installation
-
-Pre-built production-signed binaries **for Windows 10/11** are provided by `Nefarius Software Solutions e.U.` [as an all-in-one setup](../../releases/latest).
-
-## Sponsors
-
-Sponsors listed here have helped the project flourish by either financial support or by gifting licenses:
-
-- [3dRudder](https://www.3drudder.com/)
-- [Parsec](https://parsec.app/)
-- [JetBrains](https://www.jetbrains.com/resharper/)
-- [Advanced Installer](https://www.advancedinstaller.com/)
-- [ICAROS](https://www.icaros.com/)
-
-## Known users of ViGEm
-
-A brief listing of projects/companies/vendors known to build upon the powers of ViGEm.
-
-This list is non-exhaustive, if you'd like to see your project included, contact us!
-
-- [3dRudder](https://www.3drudder.com/)
-- [Parsec](https://parsec.app/)
-- [GloSC](https://github.com/Alia5/GloSC)
-- [UCR](https://github.com/Snoothy/UCR)
-- [InputMapper](https://inputmapper.com/)
-- [Oculus VR, LLC.](https://www.oculus.com/)
-- [WiimoteHook](https://forum.cemu.info/showthread.php/140-WiimoteHook-Nintendo-Wii-Remote-with-Motion-Rumble-and-Nunchuk-support)
-- [XJoy](https://github.com/sam0x17/XJoy)
-- [HP](https://www8.hp.com/us/en/gaming/omen.html)
-- [DS4Windows](https://ryochan7.github.io/ds4windows-site/)
-- [XOutput](https://github.com/csutorasa/XOutput)
-- [RdpGamepad](https://github.com/microsoft/RdpGamepad)
-- [Touchmote](https://github.com/Ryochan7/Touchmote/tree/ryochan7)
-- [Mi-ViGEm](https://github.com/grayver/mi-vigem)
-- [BetterJoy](https://github.com/Davidobot/BetterJoy)
-- [Regame](https://github.com/ksyun-kenc/liuguang)
-- [NetInput](https://github.com/usertoroot/NetInput)
-- [NetJoy](https://github.com/Qcent/NetJoy/)
+Upstream end-of-life statement: <https://docs.nefarius.at/projects/ViGEm/End-of-Life/>
